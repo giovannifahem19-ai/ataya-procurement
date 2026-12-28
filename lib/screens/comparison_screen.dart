@@ -29,10 +29,10 @@ class _ComparisonScreenState extends State<ComparisonScreen> {
       type: FileType.custom,
       allowedExtensions: ['xlsx', 'xls'],
     );
-    if (result == null || result.files.single.path == null) return;
+    if (result == null || result.single.path == null) return;
 
-    final file = File(result.files.single.path!);
-    String supplierName = result.files.single.name.replaceAll('.xlsx', '');
+    final file = File(result.single.path!);
+    String supplierName = result.single.name.replaceAll('.xlsx', '');
 
     if (mounted) {
       final ctrl = TextEditingController(text: supplierName);

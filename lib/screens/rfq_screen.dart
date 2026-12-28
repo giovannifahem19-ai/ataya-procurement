@@ -51,12 +51,12 @@ class _RfqScreenState extends State<RfqScreen> {
       type: FileType.custom,
       allowedExtensions: ['pdf', 'xlsx', 'xls', 'csv', 'jpg', 'png'],
     );
-    if (result != null && result.files.isNotEmpty) {
-      setState(() => _uploadedFileName = result.files.first.name);
+    if (result != null && result.isNotEmpty) {
+      setState(() => _uploadedFileName = result.first.name);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('تم استلام الملف: ${result.files.first.name}'),
+            content: Text('تم استلام الملف: ${result.first.name}'),
             backgroundColor: const Color(0xFF0D9488),
           ),
         );
