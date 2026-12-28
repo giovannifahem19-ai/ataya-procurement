@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/procurement_models.dart';
 import '../services/excel_service.dart';
+import '../services/file_parser_service.dart';
 
 class RfqScreen extends StatefulWidget {
   final List<RfqItem> items;
@@ -33,14 +34,30 @@ class _RfqScreenState extends State<RfqScreen> {
   Future<void> _pickImage() async {
     final picker = ImagePicker();
     final picked = await picker.pickImage(source: ImageSource.gallery);
-    if (picked != null) {
-      setState(() => _uploadedFileName = picked.name);
+    if (picked == null) return;
+
+    setState(() => _uploadedFileName = picked.name);
+    try {
+      final extracted = await FileParserService.parseImageOcr(File(picked.path));
+      if (extracted.isNotEmpty) {
+        widget.onItemsChanged(extracted);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('تم استلام الصورة: ${picked.name} — يمكنك مراجعة البنود وتعديلها أدناه'),
+            content: Text(
+              extracted.isNotEmpty
+                  ? 'تم استخراج ${extracted.length} بند من الصورة بنجاح!'
+                  : 'تم استلام الصورة: ${picked.name} (لم يتم التعرف على نص، يمكنك الإضافة يدوياً)',
+            ),
             backgroundColor: const Color(0xFF0D9488),
           ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر قراءة الصورة: $e')),
         );
       }
     }
@@ -49,16 +66,44 @@ class _RfqScreenState extends State<RfqScreen> {
   Future<void> _pickFile() async {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['pdf', 'xlsx', 'xls', 'csv', 'jpg', 'png'],
+      allowedExtensions: ['xlsx', 'xls', 'csv', 'jpg', 'png', 'pdf'],
     );
-    if (result != null && result.isNotEmpty) {
-      setState(() => _uploadedFileName = result.first.name);
+    if (result.isEmpty || result.first.path == null) return;
+
+    final picked = result.first;
+    final file = File(picked.path!);
+    final ext = picked.extension?.toLowerCase() ?? '';
+    setState(() => _uploadedFileName = picked.name);
+
+    try {
+      List<RfqItem> extracted = [];
+      if (ext == 'xlsx' || ext == 'xls') {
+        extracted = await FileParserService.parseExcelFile(file);
+      } else if (ext == 'csv') {
+        extracted = await FileParserService.parseCsvFile(file);
+      } else if (ext == 'jpg' || ext == 'jpeg' || ext == 'png') {
+        extracted = await FileParserService.parseImageOcr(file);
+      }
+
+      if (extracted.isNotEmpty) {
+        widget.onItemsChanged(extracted);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('تم استلام الملف: ${result.first.name}'),
+            content: Text(
+              extracted.isNotEmpty
+                  ? 'تم استخراج ${extracted.length} بند من الملف بنجاح!'
+                  : 'تم استلام الملف: ${picked.name} — يمكنك إضافة البنود يدوياً',
+            ),
             backgroundColor: const Color(0xFF0D9488),
           ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر قراءة الملف: $e')),
         );
       }
     }

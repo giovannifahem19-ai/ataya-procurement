@@ -29,7 +29,7 @@ class _ComparisonScreenState extends State<ComparisonScreen> {
       type: FileType.custom,
       allowedExtensions: ['xlsx', 'xls'],
     );
-    if (result == null || result.single.path == null) return;
+    if (result.isEmpty || result.single.path == null) return;
 
     final file = File(result.single.path!);
     String supplierName = result.single.name.replaceAll('.xlsx', '');
