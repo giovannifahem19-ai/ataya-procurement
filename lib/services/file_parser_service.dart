@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:excel/excel.dart';
+import 'package:flutter_tesseract_ocr/flutter_tesseract_ocr.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -182,6 +183,20 @@ class FileParserService {
           : 'image/jpeg';
       final aiItems = await parseWithGemini(imageFile, ext, apiKey);
       if (aiItems.isNotEmpty) return aiItems;
+    }
+
+    try {
+      final tessText = await FlutterTesseractOcr.extractText(
+        imageFile.path,
+        language: 'ara+eng',
+      );
+      if (tessText.trim().isNotEmpty) {
+        final tessItems =
+            _parseTextLines(tessText.split(RegExp(r'\r?\n')), 'tess');
+        if (tessItems.isNotEmpty) return tessItems;
+      }
+    } catch (_) {
+      // Fall back to ML Kit if Tesseract fails
     }
 
     final inputImage = InputImage.fromFile(imageFile);
