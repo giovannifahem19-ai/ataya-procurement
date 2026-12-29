@@ -1,9 +1,18 @@
 import 'dart:io';
 import 'package:excel/excel.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/procurement_models.dart';
 
 class FileParserService {
+  static bool _looksLikeItemCode(String value) {
+    final v = value.trim();
+    if (v.isEmpty || v.length > 24) return false;
+    // Alphanumeric with optional dashes/underscores (e.g. ITM-001, A102, 10045)
+    return RegExp(r'^[A-Za-z0-9][A-Za-z0-9\-_/]{1,23}$').hasMatch(v) &&
+        RegExp(r'\d').hasMatch(v);
+  }
+
   /// Extracts RFQ items from an Excel (.xlsx / .xls) file
   static Future<List<RfqItem>> parseExcelFile(File file) async {
     final bytes = await file.readAsBytes();
@@ -23,20 +32,32 @@ class FileParserService {
       // Skip likely header rows
       final joined = cells.join(' ').toLowerCase();
       if (joined.contains('اسم الصنف') ||
-          joined.contains('الصنف') && joined.contains('الكمية') ||
-          joined.contains('item') && joined.contains('qty')) {
+          joined.contains('كود الصنف') ||
+          (joined.contains('الصنف') && joined.contains('الكمية')) ||
+          (joined.contains('item') && joined.contains('qty'))) {
         continue;
       }
 
-      // Try to detect columns: [index?, name, specs?, unit?, qty?]
+      String itemCode = '';
       String name = '';
       String specs = '';
       String unit = 'قطعة';
       double qty = 1;
 
       int startCol = 0;
-      if (cells.isNotEmpty && int.tryParse(cells[0]) != null && cells.length > 1) {
+      if (cells.isNotEmpty &&
+          int.tryParse(cells[0]) != null &&
+          cells[0].length <= 3 &&
+          cells.length > 1) {
         startCol = 1; // first column is row number
+      }
+
+      if (startCol < cells.length &&
+          _looksLikeItemCode(cells[startCol]) &&
+          startCol + 1 < cells.length &&
+          cells[startCol + 1].isNotEmpty) {
+        itemCode = cells[startCol];
+        startCol++;
       }
 
       if (startCol < cells.length) name = cells[startCol];
@@ -68,6 +89,7 @@ class FileParserService {
       items.add(
         RfqItem(
           id: 'imp_${DateTime.now().millisecondsSinceEpoch}_$r',
+          itemCode: itemCode,
           name: name,
           specs: specs,
           unit: unit,
@@ -91,18 +113,31 @@ class FileParserService {
       if (parts.isEmpty || parts[0].isEmpty) continue;
 
       if (i == 0 &&
-          (parts[0].contains('الصنف') || parts[0].toLowerCase().contains('item'))) {
+          (parts[0].contains('الصنف') ||
+              parts[0].contains('كود') ||
+              parts[0].toLowerCase().contains('item'))) {
         continue;
       }
 
-      final name = parts[0];
-      final specs = parts.length > 1 ? parts[1] : '';
-      final unit = parts.length > 2 && parts[2].isNotEmpty ? parts[2] : 'قطعة';
-      final qty = parts.length > 3 ? (double.tryParse(parts[3]) ?? 1) : 1.0;
+      int idx = 0;
+      String itemCode = '';
+      if (_looksLikeItemCode(parts[0]) && parts.length > 1 && parts[1].isNotEmpty) {
+        itemCode = parts[0];
+        idx = 1;
+      }
+
+      final name = parts.length > idx ? parts[idx] : '';
+      if (name.isEmpty) continue;
+      final specs = parts.length > idx + 1 ? parts[idx + 1] : '';
+      final unit =
+          parts.length > idx + 2 && parts[idx + 2].isNotEmpty ? parts[idx + 2] : 'قطعة';
+      final qty =
+          parts.length > idx + 3 ? (double.tryParse(parts[idx + 3]) ?? 1) : 1.0;
 
       items.add(
         RfqItem(
           id: 'csv_${DateTime.now().millisecondsSinceEpoch}_$i',
+          itemCode: itemCode,
           name: name,
           specs: specs,
           unit: unit,
@@ -113,46 +148,91 @@ class FileParserService {
     return items;
   }
 
+  /// Extracts RFQ items from a PDF file (supports Arabic & English text)
+  static Future<List<RfqItem>> parsePdfFile(File pdfFile) async {
+    final bytes = await pdfFile.readAsBytes();
+    final document = PdfDocument(inputBytes: bytes);
+    try {
+      final extractor = PdfTextExtractor(document);
+      final text = extractor.extractText();
+      final lines = text.split(RegExp(r'\r?\n'));
+      return _parseTextLines(lines, 'pdf');
+    } finally {
+      document.dispose();
+    }
+  }
+
   /// Extracts RFQ items from an image using on-device ML Kit OCR
   static Future<List<RfqItem>> parseImageOcr(File imageFile) async {
     final inputImage = InputImage.fromFile(imageFile);
     final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
     try {
       final recognizedText = await textRecognizer.processImage(inputImage);
-      final List<RfqItem> items = [];
-      int idx = 0;
-
+      final lines = <String>[];
       for (final block in recognizedText.blocks) {
         for (final line in block.lines) {
-          final text = line.text.trim();
-          if (text.length < 2) continue;
-
-          // Extract trailing/embedded quantity if present (e.g. "Towels 50" or "50 pcs Towels")
-          double qty = 1;
-          String cleanName = text;
-          final numMatch = RegExp(r'\b(\d+(?:\.\d+)?)\b').firstMatch(text);
-          if (numMatch != null) {
-            final parsed = double.tryParse(numMatch.group(1)!);
-            if (parsed != null && parsed > 0 && parsed < 100000) {
-              qty = parsed;
-              cleanName = text.replaceFirst(numMatch.group(0)!, '').trim();
-              if (cleanName.isEmpty) cleanName = text;
-            }
-          }
-
-          items.add(
-            RfqItem(
-              id: 'ocr_${DateTime.now().millisecondsSinceEpoch}_${idx++}',
-              name: cleanName,
-              unit: 'قطعة',
-              quantity: qty,
-            ),
-          );
+          lines.add(line.text);
         }
       }
-      return items;
+      return _parseTextLines(lines, 'ocr');
     } finally {
       await textRecognizer.close();
     }
+  }
+
+  static List<RfqItem> _parseTextLines(List<String> rawLines, String prefix) {
+    final List<RfqItem> items = [];
+    int idx = 0;
+
+    for (final raw in rawLines) {
+      final text = raw.trim();
+      if (text.length < 2) continue;
+
+      final lower = text.toLowerCase();
+      if (lower.contains('اسم الصنف') ||
+          lower.contains('كود الصنف') ||
+          lower.contains('رقم الصنف') ||
+          (lower.contains('item') && lower.contains('code')) ||
+          (lower.contains('description') && lower.contains('qty'))) {
+        continue;
+      }
+
+      String itemCode = '';
+      String working = text;
+
+      // Detect item code like ITM-001, SKU_12, A-105, or 4+ digit code
+      final codeMatch = RegExp(
+        r'(?:^|\s)([A-Za-z]{1,6}[-_/]?\d{2,10}|\d{4,12})(?=\s|$)',
+      ).firstMatch(working);
+      if (codeMatch != null) {
+        itemCode = codeMatch.group(1)!.trim();
+        working = working.replaceFirst(codeMatch.group(0)!, ' ').trim();
+      }
+
+      // Extract quantity if present
+      double qty = 1;
+      final numMatch = RegExp(r'\b(\d+(?:\.\d+)?)\b').firstMatch(working);
+      if (numMatch != null) {
+        final parsed = double.tryParse(numMatch.group(1)!);
+        if (parsed != null && parsed > 0 && parsed < 100000) {
+          qty = parsed;
+          working = working.replaceFirst(numMatch.group(0)!, ' ').trim();
+        }
+      }
+
+      final cleanName = working.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (cleanName.isEmpty && itemCode.isEmpty) continue;
+
+      items.add(
+        RfqItem(
+          id: '${prefix}_${DateTime.now().millisecondsSinceEpoch}_${idx++}',
+          itemCode: itemCode,
+          name: cleanName.isNotEmpty ? cleanName : itemCode,
+          unit: 'قطعة',
+          quantity: qty,
+        ),
+      );
+    }
+    return items;
   }
 }

@@ -79,6 +79,7 @@ class Supplier {
 
 class RfqItem {
   final String id;
+  String itemCode;
   String name;
   String specs;
   String unit;
@@ -86,6 +87,7 @@ class RfqItem {
 
   RfqItem({
     required this.id,
+    this.itemCode = '',
     required this.name,
     this.specs = '',
     this.unit = 'قطعة',
@@ -94,6 +96,7 @@ class RfqItem {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'itemCode': itemCode,
         'name': name,
         'specs': specs,
         'unit': unit,
@@ -102,6 +105,7 @@ class RfqItem {
 
   factory RfqItem.fromJson(Map<String, dynamic> json) => RfqItem(
         id: json['id'] ?? '',
+        itemCode: json['itemCode'] ?? '',
         name: json['name'] ?? '',
         specs: json['specs'] ?? '',
         unit: json['unit'] ?? 'قطعة',

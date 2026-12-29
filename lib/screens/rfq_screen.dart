@@ -81,6 +81,8 @@ class _RfqScreenState extends State<RfqScreen> {
         extracted = await FileParserService.parseExcelFile(file);
       } else if (ext == 'csv') {
         extracted = await FileParserService.parseCsvFile(file);
+      } else if (ext == 'pdf') {
+        extracted = await FileParserService.parsePdfFile(file);
       } else if (ext == 'jpg' || ext == 'jpeg' || ext == 'png') {
         extracted = await FileParserService.parseImageOcr(file);
       }
