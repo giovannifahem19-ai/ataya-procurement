@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:excel/excel.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/procurement_models.dart';
 
@@ -148,8 +151,15 @@ class FileParserService {
     return items;
   }
 
-  /// Extracts RFQ items from a PDF file (supports Arabic & English text)
+  /// Extracts RFQ items from a PDF file (supports Arabic & English text, and scanned PDFs via Gemini)
   static Future<List<RfqItem>> parsePdfFile(File pdfFile) async {
+    final prefs = await SharedPreferences.getInstance();
+    final apiKey = prefs.getString('gemini_api_key')?.trim() ?? '';
+    if (apiKey.isNotEmpty) {
+      final aiItems = await parseWithGemini(pdfFile, 'application/pdf', apiKey);
+      if (aiItems.isNotEmpty) return aiItems;
+    }
+
     final bytes = await pdfFile.readAsBytes();
     final document = PdfDocument(inputBytes: bytes);
     try {
@@ -162,8 +172,18 @@ class FileParserService {
     }
   }
 
-  /// Extracts RFQ items from an image using on-device ML Kit OCR
+  /// Extracts RFQ items from an image using Gemini Vision (if key set) or ML Kit OCR
   static Future<List<RfqItem>> parseImageOcr(File imageFile) async {
+    final prefs = await SharedPreferences.getInstance();
+    final apiKey = prefs.getString('gemini_api_key')?.trim() ?? '';
+    if (apiKey.isNotEmpty) {
+      final ext = imageFile.path.toLowerCase().endsWith('.png')
+          ? 'image/png'
+          : 'image/jpeg';
+      final aiItems = await parseWithGemini(imageFile, ext, apiKey);
+      if (aiItems.isNotEmpty) return aiItems;
+    }
+
     final inputImage = InputImage.fromFile(imageFile);
     final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
     try {
@@ -178,6 +198,74 @@ class FileParserService {
     } finally {
       await textRecognizer.close();
     }
+  }
+
+  /// Uses Gemini 2.5 Flash to extract Arabic + English items, item codes (Art. No.), and quantities
+  static Future<List<RfqItem>> parseWithGemini(
+    File file,
+    String mimeType,
+    String apiKey,
+  ) async {
+    final bytes = await file.readAsBytes();
+    final base64Data = base64Encode(bytes);
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey',
+    );
+
+    const prompt =
+        'Extract all purchase order / RFQ line items from this document or image. '
+        'Return a JSON array of objects, each with: '
+        '"itemCode" (string, e.g. Art. No. or item code, empty if none), '
+        '"name" (string, full item description keeping both English and Arabic text), '
+        '"unit" (string, e.g. قطعة or unit, default "قطعة"), '
+        '"quantity" (number, default 1).';
+
+    final response = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+              {
+                'inline_data': {'mime_type': mimeType, 'data': base64Data},
+              },
+            ],
+          },
+        ],
+        'generationConfig': {'responseMimeType': 'application/json'},
+      }),
+    );
+
+    if (response.statusCode != 200) return [];
+    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+    final text = decoded['candidates']?[0]?['content']?['parts']?[0]?['text']
+        as String?;
+    if (text == null || text.trim().isEmpty) return [];
+
+    final List<dynamic> list = jsonDecode(text) as List<dynamic>;
+    final items = <RfqItem>[];
+    for (int i = 0; i < list.length; i++) {
+      final row = list[i] as Map<String, dynamic>;
+      final name = (row['name'] ?? '').toString().trim();
+      final code = (row['itemCode'] ?? '').toString().trim();
+      if (name.isEmpty && code.isEmpty) continue;
+      items.add(
+        RfqItem(
+          id: 'ai_${DateTime.now().millisecondsSinceEpoch}_$i',
+          itemCode: code,
+          name: name.isNotEmpty ? name : code,
+          unit: (row['unit'] ?? 'قطعة').toString().trim().isNotEmpty
+              ? row['unit'].toString().trim()
+              : 'قطعة',
+          quantity: (row['quantity'] is num)
+              ? (row['quantity'] as num).toDouble()
+              : (double.tryParse('${row['quantity']}') ?? 1),
+        ),
+      );
+    }
+    return items;
   }
 
   static List<RfqItem> _parseTextLines(List<String> rawLines, String prefix) {
