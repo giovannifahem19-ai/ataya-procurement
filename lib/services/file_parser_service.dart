@@ -4,6 +4,7 @@ import 'package:excel/excel.dart';
 import 'package:flutter_tesseract_ocr/flutter_tesseract_ocr.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:http/http.dart' as http;
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/procurement_models.dart';
@@ -163,14 +164,35 @@ class FileParserService {
 
     final bytes = await pdfFile.readAsBytes();
     final document = PdfDocument(inputBytes: bytes);
+    List<RfqItem> textItems = [];
     try {
       final extractor = PdfTextExtractor(document);
       final text = extractor.extractText();
-      final lines = text.split(RegExp(r'\r?\n'));
-      return _parseTextLines(lines, 'pdf');
+      if (text.trim().isNotEmpty) {
+        textItems = _parseTextLines(text.split(RegExp(r'\r?\n')), 'pdf');
+      }
     } finally {
       document.dispose();
     }
+    if (textItems.isNotEmpty) return textItems;
+
+    // Scanned PDF fallback: rasterize pages to PNG and run offline Tesseract OCR
+    final List<RfqItem> ocrItems = [];
+    int pageIdx = 0;
+    await for (final page in Printing.raster(bytes, dpi: 200)) {
+      final pngBytes = await page.toPng();
+      final tempFile = File(
+        '${Directory.systemTemp.path}/pdf_page_${DateTime.now().millisecondsSinceEpoch}_${pageIdx++}.png',
+      );
+      await tempFile.writeAsBytes(pngBytes);
+      try {
+        final pageItems = await parseImageOcr(tempFile);
+        ocrItems.addAll(pageItems);
+      } finally {
+        if (await tempFile.exists()) await tempFile.delete();
+      }
+    }
+    return ocrItems;
   }
 
   /// Extracts RFQ items from an image using Gemini Vision (if key set) or ML Kit OCR
