@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_contacts/flutter_contacts.dart';
 import '../models/procurement_models.dart';
 
 class SuppliersScreen extends StatefulWidget {
@@ -68,6 +69,62 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final status = await FlutterContacts.permissions.request(
+                      PermissionType.read,
+                    );
+                    if (status != PermissionStatus.granted &&
+                        status != PermissionStatus.limited) {
+                      if (ctx.mounted) {
+                        ScaffoldMessenger.of(ctx).showSnackBar(
+                          const SnackBar(
+                            content: Text('يرجى السماح بصلاحية جهات الاتصال أولاً'),
+                          ),
+                        );
+                      }
+                      return;
+                    }
+                    final contacts = await FlutterContacts.getAll(
+                      properties: {ContactProperty.phone},
+                    );
+                    if (!ctx.mounted) return;
+                    final picked = await showDialog<Contact>(
+                      context: ctx,
+                      builder: (cCtx) => AlertDialog(
+                        title: const Text('اختر من جهات الاتصال'),
+                        content: SizedBox(
+                          width: double.maxFinite,
+                          height: 320,
+                          child: ListView.builder(
+                            itemCount: contacts.length,
+                            itemBuilder: (_, i) {
+                              final c = contacts[i];
+                              final phone = c.phones.isNotEmpty
+                                  ? c.phones.first.number
+                                  : '';
+                              return ListTile(
+                                leading: const Icon(Icons.person),
+                                title: Text(c.displayName ?? ''),
+                                subtitle: Text(phone),
+                                onTap: () => Navigator.pop(cCtx, c),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    );
+                    if (picked != null) {
+                      nameCtrl.text = picked.displayName ?? '';
+                      if (picked.phones.isNotEmpty) {
+                        phoneCtrl.text = picked.phones.first.number;
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.contacts),
+                  label: const Text('اختيار من جهات الاتصال'),
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: nameCtrl,
                   decoration: const InputDecoration(labelText: 'اسم المورد / الشركة *'),
